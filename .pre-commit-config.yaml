@@ -1,0 +1,20 @@
+# Install once per clone:  uv run pre-commit install
+# Notebook outputs are committed on purpose, so only Python files are linted.
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+        files: ^(src|scripts|tests)/
+      - id: ruff-format
+        files: ^(src|scripts|tests)/
+        args: [--check]
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-added-large-files
+        args: [--maxkb=2000]
+      - id: check-merge-conflict
+      - id: end-of-file-fixer
+        files: ^(src|scripts|tests)/

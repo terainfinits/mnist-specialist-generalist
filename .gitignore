@@ -1,0 +1,15 @@
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Data, results and model weights (results go to results/<run_name>/<timestamp>/)
+data/
+results/
+wandb/
+*.pt
+*.pth
