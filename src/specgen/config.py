@@ -81,6 +81,9 @@ class Config:
     run_baseline: bool = True
     """Train the plain mean-BCE baseline next to PCGrad/MGDA/FAMO."""
     run_refinement: bool = True
+    record_generalist_history: bool = False
+    run_gradient_agreement: bool = False
+    gradient_dissent_limits: tuple[int, ...] = (0,)
     """Post-Pareto selective refinement of the generalist (head-only, backbone-only, ...)."""
     run_expansion_control: bool = True
     """Continued-MGDA control with the same number of model steps as each expansion."""
