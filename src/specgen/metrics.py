@@ -13,6 +13,7 @@ import numpy as np
 import torch
 
 from .data import CLASS_NAMES, prep
+from .losses import evaluate
 from .pareto.explore import alpha_for_comparison
 
 
@@ -198,6 +199,10 @@ def evaluate_method_groups(rt, initial, groups, valid, test, class_id=None, unav
         for split, metrics in (("valid", vm), ("test", tm)):
             for key, value in metrics.items():
                 row[f"{split}_{key}"] = value
+        if class_id is None and rt.cfg.record_generalist_history:
+            test_losses, _ = evaluate(rt, model, test, return_components=True)
+            row.update(valid_mean_bce=float(np.mean(best["objectives"])), test_objectives=test_losses.tolist(),
+                       test_mean_bce=float(test_losses.mean()), test_worst_bce=float(test_losses.max()))
         rows.append(row)
     del model
     return rows

@@ -36,6 +36,7 @@ from .data import (
 from .losses import evaluate
 from .metrics import classification_metrics, evaluate_method_groups, print_comparison, save_metrics_reports
 from .models import Generalist, Specialist
+from .pareto.agreement import refine_agreement
 from .pareto.evaluator import report_pareto, sum_cost
 from .pareto.expand import choose_pair, timed_expand
 from .pareto.explore import alpha_for_comparison, checkpoint, dominates, explore, set_seed, train_standard_baseline
@@ -304,10 +305,54 @@ class GeneralistRun:
     refinements: dict = field(default_factory=dict)
     refine_groups: dict = field(default_factory=dict)
     source: dict | None = None
+    metric_history: list = field(default_factory=list)
 
     @property
     def all_points(self):
         return self.pool + [p for extra, _, _ in self.results.values() for p in extra]
+
+
+def _record_history(rt, gen, stage, method, points, *, cost=None, source=None, result=None, reason=""):
+    if not rt.cfg.record_generalist_history:
+        return
+    # Rerunning a notebook cell replaces the previous history for that method.
+    gen.metric_history[:] = [r for r in gen.metric_history if (r["stage"], r["method"]) != (stage, method)]
+    base = dict(stage=stage, method=method, **(cost or {}))
+    selected = result["best"] if result is not None else min(points, key=lambda p: p["score"], default=None)
+    points = list(points)
+    if selected is not None and all(p is not selected for p in points):
+        points.append(selected)
+    if not points:
+        gen.metric_history.append(dict(**base, status=reason or "tidak ada kandidat", selected=False))
+    model = deepcopy(gen.initial)
+    for index, point in enumerate(points, 1):
+        model.load_state_dict(point["state"])
+        metrics = classification_metrics(rt, model, gen.valid)
+        losses = np.asarray(point["objectives"])
+        status = "kembali ke source" if result is not None and selected is source and point is source else "ok"
+        row = dict(**base, status=status, checkpoint=index, name=point["name"],
+                   step=0 if status == "kembali ke source" else point.get("step"),
+                   epoch=point.get("epoch"), selected=point is selected, mean_bce=float(losses.mean()),
+                   worst_bce=float(losses.max()), hamming_accuracy=metrics["accuracy"],
+                   **{k: metrics[k] for k in ("exact_match_accuracy", "f1_micro", "f1_macro")},
+                   **{f"bce_{i}": float(v) for i, v in enumerate(losses)})
+        if source is not None:
+            diff = losses - source["objectives"]
+            row.update(source=source["name"], delta_mean_bce=float(diff.mean()),
+                       improved=int((diff < -rt.cfg.refine_atol).sum()), degraded=int((diff > rt.cfg.refine_atol).sum()))
+        gen.metric_history.append(row)
+        if point is selected or (selected is None and index == len(points)):
+            label = status if selected is not None else "percobaan terakhir, tidak lolos seleksi"
+            print(f"[Validasi] {method} | {label} | BCE mean/max {row['mean_bce']:.5f}/{row['worst_bce']:.5f} "
+                  f"| Hamming/exact {row['hamming_accuracy']:.4f}/{row['exact_match_accuracy']:.4f} "
+                  f"| F1 micro/macro {row['f1_micro']:.4f}/{row['f1_macro']:.4f}")
+            if source is not None:
+                print(f"  Δ mean BCE {row['delta_mean_bce']:+.6f} | head membaik/memburuk "
+                      f"{row['improved']}/{row['degraded']} | {base['seconds']:.2f}s "
+                      f"| gradient_calls {base['gradient_calls']} | backward_calls {base['backward_calls']}")
+    if selected is None:
+        print(f"[Validasi] {method} | {reason or 'tidak ada kandidat lolos'}")
+    rt.save_rows("generalist_checkpoint_metrics.csv", gen.metric_history)
 
 
 def explore_generalist(rt, data: FashionSplits, teachers) -> GeneralistRun:
@@ -326,10 +371,13 @@ def explore_generalist(rt, data: FashionSplits, teachers) -> GeneralistRun:
     start = checkpoint(rt, initial, "Awal", valid)
     assert start["objectives"].shape == (N_CLASSES,)
     gen = GeneralistRun(train, valid, test, initial, start)
+    _record_history(rt, gen, "Awal", "Awal", [start])
     if cfg.run_baseline:
         gen.baseline, gen.costs["Baseline"] = rt.timed(train_standard_baseline, rt, initial, train, valid)
+        _record_history(rt, gen, "Baseline", "Baseline", gen.baseline, cost=gen.costs["Baseline"])
     for m in EXPLORATION_METHODS:
         gen.paths[m], gen.costs[m] = rt.timed(explore, rt, initial, m, train, valid)
+        _record_history(rt, gen, "Exploration", m, gen.paths[m], cost=gen.costs[m])
     plot_exploration(rt, start, gen.paths)
     plot_generalist_objectives(rt, gen.paths)
 
@@ -348,6 +396,7 @@ def expand_generalist(rt, gen: GeneralistRun) -> None:
             rt, gen.pair, name, gen.initial, gen.pool, gen.train, gen.valid, class_id=None
         )
         extra, seconds, reason = gen.results[name]
+        _record_history(rt, gen, "Expansion", name, extra, cost=gen.costs["Expansion " + name], reason=reason)
         print(f"  {name}: {len(extra)} kandidat | {seconds:.1f}s | {reason}", flush=True)
     front = _front(gen.all_points)
     for name, (extra, _, _) in gen.results.items():
@@ -368,6 +417,7 @@ def refine_generalist(rt, gen: GeneralistRun) -> None:
             label = "Kontrol expansion MGDA | " + name
             if budget == 0:
                 gen.controls[label] = ([], 0.0, "Tidak ada step model yang bisa dicocokkan")
+                _record_history(rt, gen, "Expansion control", label, [], reason=gen.controls[label][2])
                 continue
             r = run_refinement(
                 rt,
@@ -383,6 +433,7 @@ def refine_generalist(rt, gen: GeneralistRun) -> None:
             )
             gen.controls[label] = (r["history"], r["cost"]["seconds"], "Step model cocok; parent terbaik exploration")
             gen.costs["Expansion " + label] = r["cost"]
+            _record_history(rt, gen, "Expansion control", label, r["history"], source=base, cost=r["cost"])
 
     if not cfg.run_refinement:
         return
@@ -400,6 +451,8 @@ def refine_generalist(rt, gen: GeneralistRun) -> None:
     plan += [(f"Backbone trade-off k={k}", "tradeoff", [], k) for k in cfg.refine_k]
     for name, mode, heads, k in plan:
         gen.refinements[name] = run_refinement(rt, gen.initial, gen.source, gen.train, gen.valid, mode, name, heads, k)
+        r = gen.refinements[name]
+        _record_history(rt, gen, "Refinement", name, r["history"], source=gen.source, cost=r["cost"], result=r)
 
     if cfg.run_alternating:
         current, costs, stage_history, phase_results = gen.source, [], [], []
@@ -428,6 +481,14 @@ def refine_generalist(rt, gen: GeneralistRun) -> None:
             cost=sum_cost(costs),
             phases=phase_results,
         )
+        r = gen.refinements["Alternating head/backbone"]
+        _record_history(rt, gen, "Refinement", r["name"], stage_history, source=gen.source, cost=r["cost"], result=r)
+
+    if cfg.run_gradient_agreement:
+        for limit in cfg.gradient_dissent_limits:
+            r = refine_agreement(rt, gen, limit)
+            gen.refinements[r["name"]] = r
+            _record_history(rt, gen, "Refinement", r["name"], r["history"], source=gen.source, cost=r["cost"], result=r)
 
     gen.refine_groups = {
         name: (r["accepted"], r["cost"], f"{len(r['accepted'])}/{len(r['history'])} kandidat lolos")
@@ -443,7 +504,7 @@ def refine_generalist(rt, gen: GeneralistRun) -> None:
         p = r["best"]
         row = dict(
             method=name,
-            status="ok" if p is not None else "tidak ada kandidat lolos",
+            status="kembali ke source" if p is gen.source else ("ok" if p is not None else "tidak ada kandidat lolos"),
             heads=r["heads"],
             k=r["k"],
             candidates=len(r["history"]),
