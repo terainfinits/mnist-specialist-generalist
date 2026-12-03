@@ -1,0 +1,13 @@
+{
+  "name": "Safe top-down",
+  "weak_heads": 2,
+  "head_steps": 120,
+  "backbone_steps": 120,
+  "max_layers": 2,
+  "refit_steps": 20,
+  "head_lr": 0.0003,
+  "backbone_lr": 0.0003,
+  "anchor": 1.0,
+  "max_degradation": 0.01,
+  "stop_on_reject": true
+}
