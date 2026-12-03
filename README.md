@@ -21,6 +21,23 @@ uv sync
 uv run jupyter lab
 ```
 
+atau jika satu-satu
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+```
+git clone https://github.com/terainfinits/mnist-specialist-generalist.git
+```
+```
+cd mnist-specialist-generalist
+```
+```
+uv sync
+```
+```
+uv run jupyter lab
+```
+
 Ubuntu / WSL:
 
 ```bash
