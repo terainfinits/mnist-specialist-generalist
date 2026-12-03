@@ -9,7 +9,6 @@ __pycache__/
 
 # Data, results and model weights (results go to results/<run_name>/<timestamp>/)
 data/
-results/
 wandb/
 *.pt
 *.pth
